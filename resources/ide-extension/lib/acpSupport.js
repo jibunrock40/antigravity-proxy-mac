@@ -63,7 +63,7 @@ function findAgyCandidates(opts = {}) {
   const env = opts.env || process.env;
   const homeDir = opts.homeDir || os.homedir();
   const fsImpl = opts.fsImpl || fs;
-  const localAppData = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
+  const platform = opts.platform || (env.LOCALAPPDATA ? "win32" : process.platform);
 
   /** @type {AcpTarget[]} */
   const result = [];
@@ -77,6 +77,16 @@ function findAgyCandidates(opts = {}) {
   };
 
   const ideBin = path.join(homeDir, ".gemini", "bin");
+  if (platform === "darwin") {
+    add(path.join(ideBin, "agy"), "ide", readIdeAgyVersion(ideBin, fsImpl));
+    add("/opt/homebrew/bin/agy", "cli");
+    add("/usr/local/bin/agy", "cli");
+    add("/Applications/Antigravity IDE.app/Contents/Resources/app/bin/agy", "cli");
+    add("/Applications/Antigravity.app/Contents/Resources/app/bin/agy", "cli");
+    return result;
+  }
+
+  const localAppData = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
   add(path.join(ideBin, "agy.exe"), "ide", readIdeAgyVersion(ideBin, fsImpl));
   add(path.join(localAppData, "agy", "bin", "agy.exe"), "cli");
   add(path.join(localAppData, "Programs", "Antigravity CLI", "agy.exe"), "cli");
@@ -107,6 +117,31 @@ function defaultRegistryRoots(opts = {}) {
   const env = opts.env || process.env;
   const homeDir = opts.homeDir || os.homedir();
   const fsImpl = opts.fsImpl || fs;
+  const platform = opts.platform || ((env.LOCALAPPDATA || env.APPDATA) ? "win32" : process.platform);
+
+  if (platform === "darwin") {
+    const appSupport = path.join(homeDir, "Library", "Application Support");
+    const roots = [
+      path.join(appSupport, "JetBrains"),
+      path.join(homeDir, ".jetbrains"),
+      path.join(appSupport, "Zed"),
+      path.join(homeDir, ".config", "zed"),
+      path.join(appSupport, "app.codeg"),
+    ];
+    try {
+      for (const name of fsImpl.readdirSync(path.join(appSupport, "Google"))) {
+        if (/^androidstudio/i.test(name)) roots.push(path.join(appSupport, "Google", name));
+      }
+    } catch { /* 目录不存在 */ }
+    return roots.filter((dir) => {
+      try {
+        return fsImpl.statSync(dir).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+  }
+
   const localAppData = env.LOCALAPPDATA || path.join(homeDir, "AppData", "Local");
   const appData = env.APPDATA || path.join(homeDir, "AppData", "Roaming");
 
@@ -136,7 +171,7 @@ function defaultRegistryRoots(opts = {}) {
 }
 
 /**
- * 有界广度优先扫描，查找 Registry 安装的 agy_acp_server.exe（异步，不阻塞扩展宿主）。
+ * 有界广度优先扫描，查找 Registry 安装的 agy_acp_server(.exe)（异步，不阻塞扩展宿主）。
  * @param {{ roots: string[], maxDepth?: number, maxDirs?: number, fsp?: typeof fs.promises }} opts
  * @returns {Promise<AcpTarget[]>}
  */
@@ -161,11 +196,12 @@ async function findRegistryServers(opts) {
       continue;
     }
     for (const entry of entries) {
-      if (entry.isFile() && entry.name.toLowerCase() === ACP_SERVER_EXE) {
+      const lower = entry.name.toLowerCase();
+      if (entry.isFile() && (lower === ACP_SERVER_EXE || lower === "agy_acp_server")) {
         const exePath = path.join(dir, entry.name);
         const version = guessVersionFromPath(exePath);
         found.push({ kind: "registry", path: exePath, source: "registry", ...(version ? { version } : {}) });
-      } else if (entry.isDirectory() && depth < maxDepth && !SKIP_DIR_NAMES.has(entry.name.toLowerCase())) {
+      } else if (entry.isDirectory() && depth < maxDepth && !SKIP_DIR_NAMES.has(lower)) {
         queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
       }
     }
@@ -180,7 +216,8 @@ async function findRegistryServers(opts) {
  * @returns {string | undefined}
  */
 function guessVersionFromPath(exePath) {
-  const parts = path.dirname(exePath).split(/[\\/]+/).reverse();
+  const normDir = String(exePath || "").replace(/[\\/][^\\/]*$/, "");
+  const parts = normDir.split(/[\\/]+/).reverse();
   const hit = parts.find((p) => /^v?\d+\.\d+\.\d+([-.][0-9A-Za-z.-]+)?$/.test(p));
   return hit ? hit.replace(/^v/, "") : undefined;
 }
@@ -197,13 +234,14 @@ function compareVersionDesc(a, b) {
 }
 
 /**
- * 包装器命令：`agy acp` 需要追加子命令参数，Registry 版直接启动即可（Windows 无额外参数）。
+ * 包装器命令：`agy acp` 需要追加子命令参数，Registry 版直接启动即可。
  * @param {string} wrapperPath
  * @param {AcpTarget} target
  * @returns {{ command: string, args: string[] }}
  */
 function buildAgentCommand(wrapperPath, target) {
-  const isAgy = target.kind === "agy" || /^agy(\.exe)?$/i.test(path.basename(target.path));
+  const base = String(target.path || "").split(/[\\/]+/).pop() || "";
+  const isAgy = target.kind === "agy" || /^agy(\.exe)?$/i.test(base);
   return { command: wrapperPath, args: isAgy ? [target.path, "acp"] : [target.path] };
 }
 
@@ -282,8 +320,8 @@ function analyzeAgentServers(text) {
   if (!servers || typeof servers !== "object") return result;
   for (const value of Object.values(servers)) {
     const command = typeof value?.command === "string" ? value.command : "";
-    const base = path.win32.basename(command).toLowerCase();
-    if (base === ACP_WRAPPER_NAME) result.proxied = true;
+    const base = (command.split(/[\\/]+/).pop() || "").toLowerCase();
+    if (base === ACP_WRAPPER_NAME || base === "agy-acp-proxy") result.proxied = true;
     else if (ANTIGRAVITY_AGENT_EXES.includes(base)) result.unwrapped = true;
   }
   return result;
@@ -294,8 +332,11 @@ function jetBrainsAcpJsonPath(homeDir = os.homedir()) {
   return path.join(homeDir, ".jetbrains", "acp.json");
 }
 
-/** @param {NodeJS.ProcessEnv} [env] @param {string} [homeDir] */
-function zedSettingsPath(env = process.env, homeDir = os.homedir()) {
+/** @param {NodeJS.ProcessEnv} [env] @param {string} [homeDir] @param {NodeJS.Platform} [platform] */
+function zedSettingsPath(env = process.env, homeDir = os.homedir(), platform = env.APPDATA ? "win32" : process.platform) {
+  if (platform === "darwin") {
+    return path.join(homeDir, ".config", "zed", "settings.json");
+  }
   return path.join(env.APPDATA || path.join(homeDir, "AppData", "Roaming"), "Zed", "settings.json");
 }
 

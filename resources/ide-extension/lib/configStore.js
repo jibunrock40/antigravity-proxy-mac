@@ -98,7 +98,16 @@ class ConfigStore {
     if (!fs.existsSync(this.configPath)) return undefined;
     fs.mkdirSync(this.backupDir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const dst = path.join(this.backupDir, `config-${stamp}.json`);
+    let dst = path.join(this.backupDir, `config-${stamp}.json`);
+    if (fs.existsSync(dst)) {
+      for (let seq = 1; seq <= 9999; seq++) {
+        const candidate = path.join(this.backupDir, `config-${stamp}-${String(seq).padStart(4, "0")}.json`);
+        if (!fs.existsSync(candidate)) {
+          dst = candidate;
+          break;
+        }
+      }
+    }
     fs.copyFileSync(this.configPath, dst);
     this.pruneBackups();
     return dst;

@@ -1,0 +1,59 @@
+{
+  "proxy": {
+    "host": "127.0.0.1",
+    "port": 7890,
+    "type": "socks5",
+    "username": "",
+    "password": ""
+  },
+  "fake_ip": {
+    "enabled": true,
+    "cidr": "198.18.0.0/15"
+  },
+  "timeout": {
+    "connect": 5000,
+    "send": 5000,
+    "recv": 5000
+  },
+  "child_injection": true,
+  "child_injection_mode": "filtered",
+  "child_injection_exclude": [
+    "git",
+    "zsh",
+    "bash",
+    "sh",
+    "clang",
+    "clang++",
+    "python3",
+    "codesign"
+  ],
+  "target_processes": [
+    "Antigravity",
+    "Antigravity IDE",
+    "Antigravity Helper",
+    "language_server",
+    "agy-desktop-helper",
+    "agy-desktop-rtc",
+    "agy",
+    "agy_acp_server",
+    "localharness_external",
+    "node"
+  ],
+  "proxy_rules": {
+    "allowed_ports": [
+      80,
+      443
+    ],
+    "dns_mode": "direct",
+    "ipv6_mode": "proxy",
+    "udp_mode": "auto",
+    "udp_fallback": "block",
+    "routing": {
+      "enabled": true,
+      "priority_mode": "order",
+      "default_action": "proxy",
+      "use_default_private": true,
+      "rules": []
+    }
+  }
+}

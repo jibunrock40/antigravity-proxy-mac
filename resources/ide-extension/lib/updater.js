@@ -229,7 +229,7 @@ class ExtensionUpdater {
    */
   async applyRelease(release, source, manual) {
     const current = this.state.currentVersion;
-    const asset = R.pickVsixAsset(release.assets, process.arch);
+    const asset = R.pickVsixAsset(release.assets, process.arch, process.platform);
     const base = {
       currentVersion: current,
       latestTag: release.tag,
@@ -410,9 +410,17 @@ class ExtensionUpdater {
    */
   installViaCli(vsixPath) {
     return new Promise((resolve) => {
-      const cli = path.join(this.info.installDir, "bin", "antigravity-ide.cmd");
-      if (!fs.existsSync(cli)) {
-        this.log("error", this.t("upd.cliMissing", { path: cli }));
+      const cliCandidates = process.platform === "darwin"
+        ? [
+            path.join(this.vscode.env.appRoot || "", "bin", "antigravity"),
+            path.join(this.vscode.env.appRoot || "", "bin", "antigravity-ide"),
+            this.info.appBundle ? path.join(this.info.appBundle, "Contents", "Resources", "app", "bin", "antigravity") : "",
+            this.info.appBundle ? path.join(this.info.appBundle, "Contents", "Resources", "app", "bin", "antigravity-ide") : "",
+          ].filter(Boolean)
+        : [path.join(this.info.installDir, "bin", "antigravity-ide.cmd")];
+      const cli = cliCandidates.find((p) => fs.existsSync(p));
+      if (!cli) {
+        this.log("error", this.t("upd.cliMissing", { path: cliCandidates[0] || "antigravity-ide" }));
         resolve(false);
         return;
       }
@@ -424,11 +432,18 @@ class ExtensionUpdater {
       try {
         args.push("--user-data-dir", path.resolve(this.context.globalStorageUri.fsPath, "..", "..", ".."));
       } catch { /* 同上 */ }
-      const line = [cli, ...args].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(" ");
-      const child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], {
-        windowsHide: true,
-        env: sanitizeEnv(process.env),
-      });
+      let child;
+      if (process.platform === "win32") {
+        const line = [cli, ...args].map((v) => `"${String(v).replace(/"/g, '""')}"`).join(" ");
+        child = spawn(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", `"${line}"`], {
+          windowsHide: true,
+          env: sanitizeEnv(process.env),
+        });
+      } else {
+        child = spawn(cli, args, {
+          env: sanitizeEnv(process.env),
+        });
+      }
       let output = "";
       const capture = (/** @type {Buffer} */ data) => {
         if (output.length < 8000) output += data.toString("utf8");

@@ -53,9 +53,15 @@ function parseLogLine(raw) {
  * 候选日志目录（安装目录优先，TEMP 兜底）。
  * @param {string} installDir
  */
-function candidateLogDirs(installDir) {
+function candidateLogDirs(installDir, platform = process.platform, homeDir = os.homedir()) {
   const dirs = [];
   if (installDir) dirs.push(path.join(installDir, "logs"));
+  if (platform === "darwin" && homeDir) {
+    const macHomeLogs = path.join(homeDir, ".antigravity-proxy", "logs");
+    if (!dirs.includes(macHomeLogs)) dirs.push(macHomeLogs);
+    const libraryLogs = path.join(homeDir, "Library", "Logs", "antigravity-proxy");
+    if (!dirs.includes(libraryLogs)) dirs.push(libraryLogs);
+  }
   dirs.push(path.join(os.tmpdir(), "antigravity-proxy-logs"));
   return dirs;
 }

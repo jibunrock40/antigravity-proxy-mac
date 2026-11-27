@@ -121,6 +121,62 @@ function runLauncher(script, timeoutMs = 15000) {
   });
 }
 
+/** POSIX shell 单引号字符串转义 */
+const shQuote = (/** @type {string} */ s) => `'${String(s).replace(/'/g, "'\\''")}'`;
+
+/**
+ * 由可执行路径或 .app 路径解析 macOS open 目标。
+ * @param {string} targetPath
+ */
+function resolveMacOpenTarget(targetPath) {
+  const s = String(targetPath || "").trim();
+  const idx = s.toLowerCase().indexOf(".app/");
+  if (idx > 0) return s.slice(0, idx + 4);
+  return s;
+}
+
+/**
+ * macOS 独立重启脚本：等待主进程 PID 退出后再通过 open -n -a（或直接 exec）拉起。
+ * @param {number} mainPid
+ * @param {string} targetPath .app 路径或可执行文件路径
+ * @param {number} [waitSeconds]
+ */
+function buildMacRelaunchScript(mainPid, targetPath, waitSeconds = 90) {
+  const openTarget = resolveMacOpenTarget(targetPath);
+  const launchCmd = openTarget.endsWith(".app")
+    ? `/usr/bin/open -n -a ${shQuote(openTarget)} >/dev/null 2>&1 &`
+    : `${shQuote(openTarget)} >/dev/null 2>&1 &`;
+  return [
+    `MAIN_PID=${Number(mainPid) | 0}`,
+    `DEADLINE=$(( $(date +%s) + ${waitSeconds | 0} ))`,
+    `while kill -0 "$MAIN_PID" 2>/dev/null; do`,
+    `  if [ "$(date +%s)" -ge "$DEADLINE" ]; then exit 0; fi`,
+    `  sleep 0.3`,
+    `done`,
+    `sleep 0.6`,
+    launchCmd,
+  ].join("\n");
+}
+
+/**
+ * 启动 macOS 脱离式重启器。
+ * @param {string} script
+ * @returns {boolean}
+ */
+function runMacLauncher(script) {
+  try {
+    const child = spawn("/bin/sh", ["-c", script], {
+      detached: true,
+      stdio: "ignore",
+      env: sanitizeEnv(process.env),
+    });
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * 拉起重启器并退出 IDE。
  * @param {typeof import("vscode")} vscode
@@ -129,7 +185,9 @@ function runLauncher(script, timeoutMs = 15000) {
  */
 async function restartIde(vscode, exePath, t) {
   const mainPid = process.ppid;
-  const ok = await runLauncher(buildLauncherScript(mainPid, buildRelauncherScript(mainPid, exePath)));
+  const ok = process.platform === "darwin"
+    ? runMacLauncher(buildMacRelaunchScript(mainPid, exePath))
+    : await runLauncher(buildLauncherScript(mainPid, buildRelauncherScript(mainPid, exePath)));
   if (!ok) {
     // 重启器未能启动时不退出 IDE，避免用户“只关不开”
     void vscode.window.showErrorMessage(t("ext.restartHelperFailed"));
@@ -138,4 +196,14 @@ async function restartIde(vscode, exePath, t) {
   await vscode.commands.executeCommand("workbench.action.quit");
 }
 
-module.exports = { restartIde, buildRelauncherScript, buildLauncherScript, runLauncher, sanitizeEnv, ARGS_ENV };
+module.exports = {
+  restartIde,
+  buildRelauncherScript,
+  buildLauncherScript,
+  runLauncher,
+  buildMacRelaunchScript,
+  runMacLauncher,
+  resolveMacOpenTarget,
+  sanitizeEnv,
+  ARGS_ENV,
+};

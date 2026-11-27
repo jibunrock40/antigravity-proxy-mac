@@ -1,5 +1,6 @@
 #pragma once
-#include <winsock2.h>
+#include "../core/Platform.hpp"
+#include <cstdio>
 #include <string>
 #include "../core/Logger.hpp"
 #include "../core/Config.hpp"
@@ -43,7 +44,7 @@ namespace Network {
                 int displayLen = (len > 32) ? 32 : len;
                 for (int i = 0; i < displayLen; i++) {
                     char hex[4];
-                    sprintf_s(hex, "%02X ", (unsigned char)buf[i]);
+                    std::snprintf(hex, sizeof(hex), "%02X ", (unsigned char)buf[i]);
                     result += hex;
                 }
                 if (len > 32) result += "...";

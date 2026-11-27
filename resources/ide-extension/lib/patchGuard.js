@@ -45,12 +45,15 @@ class PatchGuard {
     this.t = t;
     this.info = info;
     this.store = store;
+    this.dllFileName = path.basename(info.dllPath || "version.dll");
+    this.isMacDylib = this.dllFileName.endsWith(".dylib");
+    this.wrapperName = this.isMacDylib ? "agy-acp-proxy" : ACP_WRAPPER_NAME;
     this.payloadDir = path.join(extensionPath, "payload");
-    this.payloadDll = path.join(this.payloadDir, "version.dll");
+    this.payloadDll = path.join(this.payloadDir, this.dllFileName);
     this.payloadConfig = path.join(this.payloadDir, "config.json");
-    // ACP 启动包装器（Issue #164）：部署在 IDE 安装目录，与 version.dll / config.json 共用同一份代理配置
-    this.payloadAcpWrapper = path.join(this.payloadDir, ACP_WRAPPER_NAME);
-    this.acpWrapperPath = path.join(info.installDir, ACP_WRAPPER_NAME);
+    // ACP 启动包装器（Issue #164）：部署在运行/安装目录，与动态库 / config.json 共用同一份代理配置
+    this.payloadAcpWrapper = path.join(this.payloadDir, this.wrapperName);
+    this.acpWrapperPath = path.join(info.installDir, this.wrapperName);
     this.shouldRestoreAcpWrapper = options.shouldRestoreAcpWrapper || (() => false);
   }
 
@@ -67,7 +70,7 @@ class PatchGuard {
   }
 
   /**
-   * 部署/更新 ACP 包装器到 IDE 安装目录（内容一致时不重复写入）。
+   * 部署/更新 ACP 包装器到运行/安装目录（内容一致时不重复写入）。
    * 正在被编辑器使用的旧包装器无法覆盖（EBUSY/EPERM），此时返回错误由调用方提示稍后重试。
    * @returns {{ ok: true, changed: boolean, path: string } | { ok: false, error: string }}
    */
@@ -77,6 +80,9 @@ class PatchGuard {
     if (s.upToDate) return { ok: true, changed: false, path: s.path };
     try {
       atomicCopy(this.payloadAcpWrapper, this.acpWrapperPath, this.t);
+      if (this.isMacDylib || process.platform !== "win32") {
+        try { fs.chmodSync(this.acpWrapperPath, 0o755); } catch { /* 忽略权限失败 */ }
+      }
       return { ok: true, changed: true, path: s.path };
     } catch (e) {
       const err = /** @type {NodeJS.ErrnoException} */ (e);
@@ -120,9 +126,10 @@ class PatchGuard {
           return { ok: false, restored, error: this.t("guard.noPayload") };
         }
         atomicCopy(this.payloadDll, this.info.dllPath, this.t);
-        restored.push(this.t("ext.restoredDll"));
+        restored.push(this.isMacDylib ? this.dllFileName : this.t("ext.restoredDll"));
       }
       if (!statOrNull(this.info.configPath)) {
+        fs.mkdirSync(path.dirname(this.info.configPath), { recursive: true });
         const lastGood = this.store.loadLastGood();
         if (lastGood) {
           // 同样走临时文件 + rename，避免 DLL 读到半写入的配置
@@ -138,7 +145,10 @@ class PatchGuard {
       // 只恢复用户曾部署过的 ACP 包装器：其它编辑器的 Agent 配置指向这个路径，缺失会导致 Agent 无法启动
       if (this.shouldRestoreAcpWrapper() && !statOrNull(this.acpWrapperPath) && statOrNull(this.payloadAcpWrapper)) {
         atomicCopy(this.payloadAcpWrapper, this.acpWrapperPath, this.t);
-        restored.push(ACP_WRAPPER_NAME);
+        if (this.isMacDylib || process.platform !== "win32") {
+          try { fs.chmodSync(this.acpWrapperPath, 0o755); } catch { /* 忽略权限失败 */ }
+        }
+        restored.push(this.wrapperName);
       }
       return { ok: true, restored };
     } catch (e) {
@@ -161,6 +171,7 @@ class PatchGuard {
  * @param {(key: string) => string} [t] 翻译函数
  */
 function atomicCopy(src, dst, t = DEFAULT_T) {
+  fs.mkdirSync(path.dirname(dst), { recursive: true });
   const tmp = `${dst}.agp-${process.pid}-${Date.now()}.tmp`;
   fs.copyFileSync(src, tmp);
   try {

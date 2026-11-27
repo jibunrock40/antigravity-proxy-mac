@@ -16,16 +16,19 @@ const REQUIRED_TARGETS = Object.freeze(["agy.exe"]);
 
 /**
  * @param {any} raw config.json 解析结果
+ * @param {NodeJS.Platform} [platform]
  * @returns {string[]} 缺少的目标进程，空数组表示无需处理
  */
-function findMissingTargets(raw) {
+function findMissingTargets(raw, platform = "win32") {
   if (!raw || typeof raw !== "object") return [];
   const mode = String(raw.child_injection_mode || "filtered").trim().toLowerCase();
   if (mode === "inherit") return [];
   const list = Array.isArray(raw.target_processes) ? raw.target_processes : [];
   if (list.length === 0) return [];
   const have = new Set(list.map((name) => String(name).trim().toLowerCase()));
-  return REQUIRED_TARGETS.filter((name) => !have.has(name));
+  if (have.has("agy")) return [];
+  const required = platform === "darwin" ? ["agy"] : REQUIRED_TARGETS;
+  return required.filter((name) => !have.has(name));
 }
 
 /**

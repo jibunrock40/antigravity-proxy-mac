@@ -26,7 +26,7 @@
     "common.optional": ["可选", "optional", "необязательно"],
 
     // ---------------- 插件宿主 ----------------
-    "ext.unsupported": ["Antigravity Proxy 插件仅支持 Windows 版 Antigravity IDE。", "The Antigravity Proxy extension only supports Antigravity IDE on Windows.", "Расширение Antigravity Proxy поддерживает только Antigravity IDE для Windows."],
+    "ext.unsupported": ["Antigravity Proxy 插件仅支持 Windows 与 macOS 版 Antigravity IDE。", "The Antigravity Proxy extension only supports Antigravity IDE on Windows and macOS.", "Расширение Antigravity Proxy поддерживает только Antigravity IDE для Windows и macOS."],
     "ext.repairFailed": ["代理补丁恢复失败：{error}", "Failed to restore the proxy patch: {error}", "Не удалось восстановить патч прокси: {error}"],
     "ext.repairRestored": ["已恢复代理补丁：{files}。重启 IDE 后代理生效。", "Proxy patch restored: {files}. Restart the IDE to apply the proxy.", "Патч прокси восстановлен: {files}. Перезапустите IDE, чтобы прокси заработал."],
     "ext.repairNotLoaded": ["补丁文件完整，但当前 IDE 进程尚未加载，重启后生效。", "Patch files are in place but not loaded by this IDE process yet. Restart to apply.", "Файлы патча на месте, но ещё не загружены текущим процессом IDE. Перезапустите IDE."],

@@ -3,15 +3,10 @@
 #include <unordered_map>
 #include <mutex>
 #include <vector>
-#include <winsock2.h>
-#include <ws2tcpip.h>
 #include <sstream>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
 #include <cstring>
 #include <cstdint>
+#include "../core/Platform.hpp"
 #include "../core/Config.hpp"
 #include "../core/Logger.hpp"
 
@@ -34,12 +29,10 @@ namespace Network {
         static constexpr uint32_t kSharedMagic = 0x4650494D; // "FIPM"
         static constexpr uint32_t kSharedCapacity = 4096;
         static constexpr size_t kSharedDomainMax = 255;
-        static constexpr const char* kSharedMapName = "Local\\AntigravityProxy_FakeIP_Map";
-        static constexpr const char* kSharedMutexName = "Local\\AntigravityProxy_FakeIP_Mutex";
 
         struct SharedEntry {
             uint32_t ip;       // host order
-            uint64_t tick;     // 最近写入时间（GetTickCount64）
+            uint64_t tick;     // 最近写入时间（毫秒）
             char domain[kSharedDomainMax + 1];
         };
 
@@ -51,23 +44,42 @@ namespace Network {
             SharedEntry entries[kSharedCapacity];
         };
 
+#ifdef _WIN32
+        static constexpr const char* kSharedMapName = "Local\\AntigravityProxy_FakeIP_Map";
+        static constexpr const char* kSharedMutexName = "Local\\AntigravityProxy_FakeIP_Mutex";
         HANDLE m_sharedMap = NULL;
         HANDLE m_sharedMutex = NULL;
+#else
+        int m_sharedFd = -1;
+#endif
         SharedTable* m_shared = nullptr;
         std::once_flag m_sharedOnce;
 
         bool LockShared() {
+#ifdef _WIN32
             if (!m_sharedMutex) return false;
             DWORD wait = WaitForSingleObject(m_sharedMutex, INFINITE);
             return (wait == WAIT_OBJECT_0 || wait == WAIT_ABANDONED);
+#else
+            if (m_sharedFd < 0) return false;
+            while (::flock(m_sharedFd, LOCK_EX) != 0) {
+                if (errno != EINTR) return false;
+            }
+            return true;
+#endif
         }
 
         void UnlockShared() {
+#ifdef _WIN32
             if (m_sharedMutex) ReleaseMutex(m_sharedMutex);
+#else
+            if (m_sharedFd >= 0) ::flock(m_sharedFd, LOCK_UN);
+#endif
         }
 
         void EnsureSharedInitialized() {
             std::call_once(m_sharedOnce, [this]() {
+#ifdef _WIN32
                 m_sharedMutex = CreateMutexA(NULL, FALSE, kSharedMutexName);
                 const bool locked = LockShared();
 
@@ -99,6 +111,47 @@ namespace Network {
                 }
 
                 if (locked) UnlockShared();
+#else
+                const unsigned long uid = static_cast<unsigned long>(::getuid());
+                const std::string fileName = "agp-fakeip-" + std::to_string(uid) + ".shm";
+                const std::string logDir = Core::Logger::GetLogDirectoryPath();
+                std::vector<std::string> shmPaths;
+                if (!logDir.empty()) shmPaths.push_back(logDir + "/" + fileName);
+                shmPaths.push_back("/tmp/" + fileName);
+
+                for (const auto& shmPath : shmPaths) {
+                    m_sharedFd = ::open(shmPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+                    if (m_sharedFd >= 0) break;
+                }
+                if (m_sharedFd < 0) return;
+
+                const bool locked = LockShared();
+                struct stat st{};
+                if (::fstat(m_sharedFd, &st) != 0 || static_cast<size_t>(st.st_size) < sizeof(SharedTable)) {
+                    if (::ftruncate(m_sharedFd, static_cast<off_t>(sizeof(SharedTable))) != 0) {
+                        if (locked) UnlockShared();
+                        ::close(m_sharedFd);
+                        m_sharedFd = -1;
+                        return;
+                    }
+                }
+
+                void* mapped = ::mmap(nullptr, sizeof(SharedTable), PROT_READ | PROT_WRITE, MAP_SHARED, m_sharedFd, 0);
+                if (mapped == MAP_FAILED) {
+                    if (locked) UnlockShared();
+                    ::close(m_sharedFd);
+                    m_sharedFd = -1;
+                    return;
+                }
+                m_shared = static_cast<SharedTable*>(mapped);
+                if (m_shared->magic != kSharedMagic || m_shared->capacity != kSharedCapacity) {
+                    std::memset(m_shared, 0, sizeof(SharedTable));
+                    m_shared->magic = kSharedMagic;
+                    m_shared->capacity = kSharedCapacity;
+                    m_shared->cursor = 0;
+                }
+                if (locked) UnlockShared();
+#endif
             });
         }
 
@@ -110,7 +163,7 @@ namespace Network {
             uint32_t idx = m_shared->cursor++ % kSharedCapacity;
             SharedEntry& entry = m_shared->entries[idx];
             entry.ip = ipHostOrder;
-            entry.tick = GetTickCount64();
+            entry.tick = Platform::GetTickMs();
             std::memset(entry.domain, 0, sizeof(entry.domain));
             const size_t n = (domain.size() < kSharedDomainMax) ? domain.size() : kSharedDomainMax;
             if (n > 0) {

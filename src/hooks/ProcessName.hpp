@@ -81,13 +81,19 @@ inline bool IsLanguageServerProcessName(const std::string& processName) {
     const std::string lowerName = ToLowerAsciiCopy(processName);
     return lowerName == "language_server.exe" ||
            lowerName == "language_server" ||
-           lowerName.find("language_server_windows") != std::string::npos;
+           lowerName.find("language_server_windows") != std::string::npos ||
+           lowerName.find("language_server_macos") != std::string::npos ||
+           lowerName.find("language_server_darwin") != std::string::npos ||
+           lowerName.find("language_server_linux") != std::string::npos;
 }
 
 inline bool IsAntigravityHostProcessName(const std::string& processName) {
     const std::string lowerName = ToLowerAsciiCopy(processName);
     return lowerName == "antigravity.exe" ||
-           lowerName == "antigravity ide.exe";
+           lowerName == "antigravity ide.exe" ||
+           lowerName == "antigravity" ||
+           lowerName == "antigravity ide" ||
+           lowerName.compare(0, 18, "antigravity helper") == 0;
 }
 
 // ACP Registry 分发的 Google Antigravity ACP 服务端（antigravity-acp/agent.json 中 Windows 的 cmd）。

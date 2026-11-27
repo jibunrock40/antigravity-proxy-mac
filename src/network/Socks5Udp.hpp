@@ -1,6 +1,5 @@
 #pragma once
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "../core/Platform.hpp"
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -72,12 +71,17 @@ namespace Network {
         inline bool CopyPeerIpAsRelay(SOCKET tcpSock, uint16_t relayPort, sockaddr_storage* out, int* outLen) {
             if (!out || !outLen) return false;
             sockaddr_storage peer{};
+#ifdef _WIN32
             int peerLen = (int)sizeof(peer);
+#else
+            socklen_t peerLen = (socklen_t)sizeof(peer);
+#endif
             if (getpeername(tcpSock, (sockaddr*)&peer, &peerLen) != 0) {
                 return false;
             }
             if (peer.ss_family == AF_INET) {
                 auto* a4 = (sockaddr_in*)&peer;
+                Platform::SetSockaddrInLen(a4);
                 a4->sin_port = htons(relayPort);
                 memset(out, 0, sizeof(sockaddr_storage));
                 memcpy(out, &peer, sizeof(sockaddr_in));
@@ -86,6 +90,7 @@ namespace Network {
             }
             if (peer.ss_family == AF_INET6) {
                 auto* a6 = (sockaddr_in6*)&peer;
+                Platform::SetSockaddrIn6Len(a6);
                 a6->sin6_port = htons(relayPort);
                 memset(out, 0, sizeof(sockaddr_storage));
                 memcpy(out, &peer, sizeof(sockaddr_in6));
@@ -221,6 +226,7 @@ namespace Network {
                 relayPort = (uint16_t)((portBuf[0] << 8) | portBuf[1]);
 
                 sockaddr_in a4{};
+                Platform::SetSockaddrInLen(&a4);
                 a4.sin_family = AF_INET;
                 memcpy(&a4.sin_addr, ip4, 4);
                 a4.sin_port = htons(relayPort);
@@ -245,6 +251,7 @@ namespace Network {
                 relayPort = (uint16_t)((portBuf[0] << 8) | portBuf[1]);
 
                 sockaddr_in6 a6{};
+                Platform::SetSockaddrIn6Len(&a6);
                 a6.sin6_family = AF_INET6;
                 memcpy(&a6.sin6_addr, ip6, 16);
                 a6.sin6_port = htons(relayPort);
@@ -387,6 +394,7 @@ namespace Network {
             if (atyp == Socks5::ATYP_IPV4) {
                 if (packetLen < pos + 4 + 2) return false;
                 sockaddr_in a4{};
+                Platform::SetSockaddrInLen(&a4);
                 a4.sin_family = AF_INET;
                 memcpy(&a4.sin_addr, packet + pos, 4);
                 pos += 4;
@@ -398,6 +406,7 @@ namespace Network {
             } else if (atyp == Socks5::ATYP_IPV6) {
                 if (packetLen < pos + 16 + 2) return false;
                 sockaddr_in6 a6{};
+                Platform::SetSockaddrIn6Len(&a6);
                 a6.sin6_family = AF_INET6;
                 memcpy(&a6.sin6_addr, packet + pos, 16);
                 pos += 16;

@@ -24,7 +24,7 @@
 #  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
 #  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-cmake_minimum_required(VERSION 3.0...3.5)
+cmake_minimum_required(VERSION 3.0...3.28)
 
 project(antigravity-proxy LANGUAGES C CXX)
 
@@ -88,7 +88,8 @@ if(BUILD_SHARED_LIBS)
   )
 endif()
 
-# Build antigravity-proxy DLL (输出名为 version.dll)
+# Build antigravity-proxy library
+if(WIN32)
 add_library(version SHARED ${SOURCES_MINHOOK} ${SOURCES_HDE} ${SOURCES_PROXY} ${RESOURCES})
 
 # 设置模块定义文件 (导出 version.dll 函数)
@@ -142,7 +143,6 @@ add_custom_command(TARGET dbghelp POST_BUILD
   COMMENT "复制 Antigravity CLI 代理主体"
 )
 
-if(WIN32)
   set_target_properties(version PROPERTIES PREFIX "")
   set_target_properties(dbghelp PROPERTIES PREFIX "")
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)   
@@ -160,6 +160,17 @@ if(WIN32)
     set_target_properties(version PROPERTIES RELEASE_POSTFIX "")
     set_target_properties(dbghelp PROPERTIES RELEASE_POSTFIX "")
   endif()
+elseif(APPLE)
+  add_library(antigravity_proxy SHARED
+    "src/macos/MainMac.cpp"
+    "src/macos/HooksMac.cpp"
+  )
+  set_target_properties(antigravity_proxy PROPERTIES OUTPUT_NAME "antigravity_proxy")
+  target_include_directories(antigravity_proxy PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+  )
+  target_link_libraries(antigravity_proxy PRIVATE resolv)
 endif()
 
 ###################
@@ -188,12 +199,28 @@ if(WIN32)
       target_link_options(agy-acp-proxy PRIVATE -static-libstdc++ -static-libgcc)
     endif()
   endif()
+elseif(APPLE)
+  add_executable(agy-acp-proxy
+    "src/launcher/AcpProxyLauncherMac.cpp"
+  )
+  target_include_directories(agy-acp-proxy PRIVATE "src/")
+
+  add_executable(macho-inject
+    "src/launcher/MachOInject.cpp"
+  )
 endif()
 
 ###################
 #     INSTALL     #
 ###################
-install(TARGETS version dbghelp RUNTIME DESTINATION "bin")
+if(WIN32)
+  install(TARGETS version dbghelp RUNTIME DESTINATION "bin")
+elseif(APPLE)
+  install(TARGETS antigravity_proxy agy-acp-proxy macho-inject
+    LIBRARY DESTINATION "lib"
+    RUNTIME DESTINATION "bin"
+  )
+endif()
 
 ###################
 #      TESTS      #
@@ -208,7 +235,9 @@ if(BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
   )
-  target_link_libraries(antigravity_tests PRIVATE ws2_32)
+  if(WIN32)
+    target_link_libraries(antigravity_tests PRIVATE ws2_32)
+  endif()
   add_test(NAME antigravity_tests COMMAND antigravity_tests)
 
   add_executable(process_name_tests
@@ -219,23 +248,25 @@ if(BUILD_TESTS)
   )
   add_test(NAME process_name_tests COMMAND process_name_tests)
 
-  # ACP 包装器纯逻辑（命令行切分、DLL 候选、目录解析）
-  add_executable(acp_launcher_logic_tests
-    "tests/test_acp_launcher_logic.cpp"
-  )
-  target_include_directories(acp_launcher_logic_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  add_test(NAME acp_launcher_logic_tests COMMAND acp_launcher_logic_tests)
+  if(WIN32)
+    # ACP 包装器纯逻辑（命令行切分、DLL 候选、目录解析）
+    add_executable(acp_launcher_logic_tests
+      "tests/test_acp_launcher_logic.cpp"
+    )
+    target_include_directories(acp_launcher_logic_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    add_test(NAME acp_launcher_logic_tests COMMAND acp_launcher_logic_tests)
 
-  # IDE 配套插件检测纯逻辑（主进程判定、命令行参数、product.json、extensions.json）
-  add_executable(ide_extension_tests
-    "tests/test_ide_extension.cpp"
-  )
-  target_include_directories(ide_extension_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-  )
-  add_test(NAME ide_extension_tests COMMAND ide_extension_tests)
+    # IDE 配套插件检测纯逻辑（主进程判定、命令行参数、product.json、extensions.json）
+    add_executable(ide_extension_tests
+      "tests/test_ide_extension.cpp"
+    )
+    target_include_directories(ide_extension_tests PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    add_test(NAME ide_extension_tests COMMAND ide_extension_tests)
+  endif()
 
   add_executable(udp_policy_tests
     "tests/test_udp_policy.cpp"
@@ -260,7 +291,9 @@ if(BUILD_TESTS)
   target_include_directories(socket_family_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
   )
-  target_link_libraries(socket_family_tests PRIVATE ws2_32)
+  if(WIN32)
+    target_link_libraries(socket_family_tests PRIVATE ws2_32)
+  endif()
   add_test(NAME socket_family_tests COMMAND socket_family_tests)
 
   add_executable(local_target_policy_tests
@@ -269,19 +302,23 @@ if(BUILD_TESTS)
   target_include_directories(local_target_policy_tests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
   )
-  target_link_libraries(local_target_policy_tests PRIVATE ws2_32)
+  if(WIN32)
+    target_link_libraries(local_target_policy_tests PRIVATE ws2_32)
+  endif()
   add_test(NAME local_target_policy_tests COMMAND local_target_policy_tests)
 
-  add_executable(dbghelp_shim_tests
-    "tests/test_dbghelp_shim.cpp"
-  )
-  # 使用真实 CLI 进程名覆盖 shim 的代理主体加载分支。
-  set_target_properties(dbghelp_shim_tests PROPERTIES OUTPUT_NAME "agy")
-  add_dependencies(dbghelp_shim_tests dbghelp)
-  add_test(
-    NAME dbghelp_shim_tests
-    COMMAND dbghelp_shim_tests "$<TARGET_FILE:dbghelp>"
-  )
+  if(WIN32)
+    add_executable(dbghelp_shim_tests
+      "tests/test_dbghelp_shim.cpp"
+    )
+    # 使用真实 CLI 进程名覆盖 shim 的代理主体加载分支。
+    set_target_properties(dbghelp_shim_tests PROPERTIES OUTPUT_NAME "agy")
+    add_dependencies(dbghelp_shim_tests dbghelp)
+    add_test(
+      NAME dbghelp_shim_tests
+      COMMAND dbghelp_shim_tests "$<TARGET_FILE:dbghelp>"
+    )
+  endif()
 
   add_executable(proxy_auth_tests
     "tests/test_proxy_auth.cpp"
@@ -290,6 +327,8 @@ if(BUILD_TESTS)
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
   )
-  target_link_libraries(proxy_auth_tests PRIVATE ws2_32)
+  if(WIN32)
+    target_link_libraries(proxy_auth_tests PRIVATE ws2_32)
+  endif()
   add_test(NAME proxy_auth_tests COMMAND proxy_auth_tests)
 endif()

@@ -1,13 +1,9 @@
 #pragma once
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "../core/Platform.hpp"
 
 #include <cctype>
+#include <cstddef>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -59,7 +55,9 @@ inline bool IsLoopbackHost(std::string_view host) {
 }
 
 inline bool IsLoopbackSockaddr(const sockaddr* address, int addressLength) {
-    if (!address || addressLength < static_cast<int>(sizeof(address->sa_family))) return false;
+    if (!address || addressLength < static_cast<int>(offsetof(sockaddr, sa_family) + sizeof(address->sa_family))) {
+        return false;
+    }
 
     if (address->sa_family == AF_INET) {
         if (addressLength < static_cast<int>(sizeof(sockaddr_in))) return false;

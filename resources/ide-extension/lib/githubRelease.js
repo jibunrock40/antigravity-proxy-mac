@@ -91,12 +91,21 @@ function parseRelease(json) {
 }
 
 /**
- * 按当前 IDE 架构挑出 VSIX 资产（Release 资产命名见 scripts/package-release.ps1:77,105）。
+ * 按当前 IDE 平台与架构挑出 VSIX 资产（Release 资产命名见 scripts/package-release.ps1:77,105）。
  * @param {ReleaseAsset[]} assets
  * @param {string} arch process.arch
+ * @param {string} [platform] process.platform（默认为 win32，保持向后兼容）
  * @returns {ReleaseAsset | null}
  */
-function pickVsixAsset(assets, arch) {
+function pickVsixAsset(assets, arch, platform = "win32") {
+  if (platform === "darwin") {
+    const macTag = arch === "arm64" ? "arm64" : arch === "x64" ? "x64" : "";
+    if (macTag) {
+      const exact = assets.find((a) => a.name.toLowerCase().endsWith(`-ide-extension-darwin-${macTag}.vsix`));
+      if (exact) return exact;
+    }
+    return assets.find((a) => a.name.toLowerCase().endsWith("-ide-extension-darwin-universal.vsix")) || null;
+  }
   const tag = ARCH_TAG[/** @type {keyof typeof ARCH_TAG} */ (arch)] || "";
   if (!tag) return null;
   const suffix = `-ide-extension-win-${tag}.vsix`;

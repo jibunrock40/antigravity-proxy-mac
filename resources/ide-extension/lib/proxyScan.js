@@ -84,6 +84,50 @@ function readWindowsSystemProxy() {
 }
 
 /**
+ * 解析 macOS `scutil --proxy` 输出中的已启用代理。
+ * @param {string | undefined | null} text
+ * @returns {Endpoint[]}
+ */
+function parseScutilProxy(text) {
+  const src = String(text ?? "");
+  if (!src.trim()) return [];
+  /** @type {Record<string, string>} */
+  const map = {};
+  for (const line of src.split(/\r?\n/)) {
+    const m = /^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$/.exec(line);
+    if (m) map[m[1]] = m[2];
+  }
+  /** @type {Endpoint[]} */
+  const out = [];
+  const addProto = (/** @type {string} */ prefix, /** @type {"http" | "socks5"} */ hint) => {
+    if (map[`${prefix}Enable`] !== "1") return;
+    const host = map[`${prefix}Proxy`];
+    const port = Number(map[`${prefix}Port`]);
+    if (host && Number.isInteger(port) && port > 0 && port <= 65535) {
+      out.push({ host, port, hint });
+    }
+  };
+  addProto("SOCKS", "socks5");
+  addProto("HTTPS", "http");
+  addProto("HTTP", "http");
+  return out;
+}
+
+/**
+ * 读取 macOS 系统代理（scutil --proxy）。
+ * @returns {Promise<Endpoint[]>}
+ */
+function readMacSystemProxy() {
+  if (process.platform !== "darwin") return Promise.resolve([]);
+  return new Promise((resolve) => {
+    execFile("scutil", ["--proxy"], { timeout: 3000 }, (err, stdout) => {
+      if (err || !stdout) return resolve([]);
+      resolve(parseScutilProxy(stdout));
+    });
+  });
+}
+
+/**
  * 扫描本机可用代理。
  * @param {{
  *   current?: { host: string, port: number, type?: string, username?: string, password?: string } | null,
@@ -100,7 +144,14 @@ function readWindowsSystemProxy() {
  */
 async function scanLocalProxies(opts = {}) {
   const env = opts.env ?? process.env;
-  const systemProxy = opts.systemProxy !== undefined ? opts.systemProxy : await readWindowsSystemProxy();
+  let systemEndpoints = [];
+  if (opts.systemProxy !== undefined) {
+    systemEndpoints = parseWindowsProxyServer(opts.systemProxy);
+  } else if (process.platform === "darwin") {
+    systemEndpoints = await readMacSystemProxy();
+  } else {
+    systemEndpoints = parseWindowsProxyServer(await readWindowsSystemProxy());
+  }
 
   /** @type {Map<string, { host: string, port: number, sources: Set<ScanSource> }>} */
   const endpoints = new Map();
@@ -115,7 +166,7 @@ async function scanLocalProxies(opts = {}) {
   const current = opts.current && opts.current.port > 0 ? opts.current : null;
   if (current) add({ host: current.host, port: current.port }, "current");
   add(parseProxyUrl(opts.ideProxy), "ide");
-  for (const ep of parseWindowsProxyServer(systemProxy)) add(ep, "system");
+  for (const ep of systemEndpoints) add(ep, "system");
   for (const k of ENV_KEYS) add(parseProxyUrl(env[k]), "env");
   for (const p of opts.ports ?? COMMON_PORTS) add({ host: "127.0.0.1", port: p }, "port");
 
@@ -151,4 +202,12 @@ async function scanLocalProxies(opts = {}) {
   return { candidates, scanned: endpoints.size };
 }
 
-module.exports = { scanLocalProxies, parseProxyUrl, parseWindowsProxyServer, readWindowsSystemProxy, COMMON_PORTS };
+module.exports = {
+  scanLocalProxies,
+  parseProxyUrl,
+  parseWindowsProxyServer,
+  readWindowsSystemProxy,
+  parseScutilProxy,
+  readMacSystemProxy,
+  COMMON_PORTS,
+};

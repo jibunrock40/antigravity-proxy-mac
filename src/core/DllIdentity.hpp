@@ -3,13 +3,14 @@
 // 当前 DLL 的“构建身份”（路径 + 大小 + 修改时间）：用于“同一版本只提示一次”的标记文件比对。
 // 加载提示与 IDE 插件安装提示共用，避免两处实现不一致。
 
-#include <windows.h>
+#include "Platform.hpp"
 #include <sstream>
 #include <string>
 
 namespace Core {
 
 inline std::string GetDllIdentity() {
+#ifdef _WIN32
     char modulePath[MAX_PATH] = {0};
     HMODULE hModule = NULL;
     if (!GetModuleHandleExA(
@@ -31,6 +32,20 @@ inline std::string GetDllIdentity() {
             << "|mtime=" << data.ftLastWriteTime.dwHighDateTime << ":" << data.ftLastWriteTime.dwLowDateTime;
     }
     return oss.str();
+#else
+    const std::string modulePath = Platform::GetCurrentModulePath();
+    if (modulePath.empty()) {
+        return "unknown-module";
+    }
+    struct stat st{};
+    std::ostringstream oss;
+    oss << modulePath;
+    if (::stat(modulePath.c_str(), &st) == 0) {
+        oss << "|size=" << static_cast<unsigned long long>(st.st_size)
+            << "|mtime=" << static_cast<unsigned long long>(st.st_mtime);
+    }
+    return oss.str();
+#endif
 }
 
 }  // namespace Core

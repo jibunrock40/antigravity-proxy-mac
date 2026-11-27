@@ -614,8 +614,9 @@ namespace Core {
             return s;
         }
 
-        // 判断路径是否为绝对路径（Windows 盘符或 UNC 路径）
+        // 判断路径是否为绝对路径（Windows 盘符/UNC 或 POSIX 根路径）
         static bool IsAbsolutePath(const std::string& path) {
+#ifdef _WIN32
             if (path.size() >= 2 && std::isalpha(static_cast<unsigned char>(path[0])) && path[1] == ':') {
                 return true;
             }
@@ -624,30 +625,14 @@ namespace Core {
                 return true;
             }
             return false;
+#else
+            return !path.empty() && path[0] == '/';
+#endif
         }
 
-        // 获取当前 DLL 所在目录（用于定位与 DLL 同目录的配置文件）
+        // 获取当前模块所在目录（用于定位与动态库同目录的配置文件）
         static std::string GetModuleDirectory() {
-            char modulePath[MAX_PATH] = {0};
-            HMODULE hModule = NULL;
-            if (!GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCSTR>(&GetModuleDirectory),
-                &hModule
-            )) {
-                return "";
-            }
-            DWORD len = GetModuleFileNameA(hModule, modulePath, MAX_PATH);
-            if (len == 0 || len >= MAX_PATH) {
-                return "";
-            }
-            for (int i = static_cast<int>(len) - 1; i >= 0; --i) {
-                if (modulePath[i] == '\\' || modulePath[i] == '/') {
-                    modulePath[i] = '\0';
-                    break;
-                }
-            }
-            return std::string(modulePath);
+            return Platform::GetCurrentModuleDir();
         }
 
     public:
@@ -659,6 +644,7 @@ namespace Core {
         bool diagnosticsAgentIpProbe = false; // 默认关闭外部 IP 探测，降低 release 默认联网行为面
         std::string uiLoadNotify = "once";    // 加载提示策略：once/none/messagebox，默认每个版本成功提示一次
         std::string buildVersion = "0";        // 来自 config.json 的 _version，用于更新检查比较
+        std::string resolvedConfigPath;        // 实际加载到的配置文件路径（供子进程传播）
         UpdateConfig updates;                  // GitHub Release 更新检查配置（默认关闭）
         bool childInjection = true;     // Phase 2: 是否自动注入子进程
         // 子进程注入模式：
@@ -714,16 +700,40 @@ namespace Core {
 
         bool Load(const std::string& path = "config.json") {
             try {
-                // 优先从 DLL 所在目录读取配置，避免子进程工作目录不同导致相对路径失效
+                // 优先从模块所在目录读取配置，避免子进程工作目录不同导致相对路径失效
                 std::vector<std::string> candidates;
                 if (IsAbsolutePath(path)) {
                     candidates.push_back(path);
                 } else {
+#ifdef _WIN32
                     std::string dllDir = GetModuleDirectory();
                     if (!dllDir.empty()) {
                         candidates.push_back(dllDir + "\\" + path);
                     }
                     candidates.push_back(path);
+#else
+                    if (path == "config.json") {
+                        if (const char* envCfg = std::getenv("ANTIGRAVITY_PROXY_CONFIG")) {
+                            if (*envCfg) candidates.emplace_back(envCfg);
+                        }
+                    }
+                    std::string dllDir = GetModuleDirectory();
+                    if (!dllDir.empty()) {
+                        candidates.push_back(dllDir + "/" + path);
+                        std::string parentDir = Platform::DirNameOf(dllDir);
+                        if (!parentDir.empty()) {
+                            candidates.push_back(parentDir + "/" + path);
+                        }
+                    }
+                    if (path == "config.json") {
+                        if (const char* home = std::getenv("HOME")) {
+                            candidates.push_back(std::string(home) + "/.antigravity-proxy/config.json");
+                            candidates.push_back(std::string(home) + "/.config/antigravity-proxy/config.json");
+                            candidates.push_back(std::string(home) + "/Library/Application Support/antigravity-proxy/config.json");
+                        }
+                    }
+                    candidates.push_back(path);
+#endif
                 }
 
                 std::ifstream f;
@@ -741,10 +751,11 @@ namespace Core {
                     if (IsAbsolutePath(path)) {
                         Logger::Error("打开配置文件失败: " + path);
                     } else {
-                        Logger::Error("打开配置文件失败: " + path + " (已尝试 DLL 目录与当前目录)");
+                        Logger::Error("打开配置文件失败: " + path + " (已尝试模块目录、用户配置目录与当前目录)");
                     }
                     return false;
                 }
+                resolvedConfigPath = resolvedPath;
                 nlohmann::json j = nlohmann::json::parse(f);
                 buildVersion = j.value("_version", "0");
 

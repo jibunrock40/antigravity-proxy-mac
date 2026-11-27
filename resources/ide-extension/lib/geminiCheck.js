@@ -258,7 +258,10 @@ function collectRecentLogFiles(root) {
  * }}
  */
 function findAntigravityLogEvidence(opts = {}) {
-  const appData = opts.appDataDir || process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  const defaultAppData = process.platform === "darwin"
+    ? path.join(os.homedir(), "Library", "Application Support")
+    : path.join(os.homedir(), "AppData", "Roaming");
+  const appData = opts.appDataDir || process.env.APPDATA || defaultAppData;
   const roots = [
     path.join(appData, "Antigravity", "logs"),
     path.join(appData, "Antigravity IDE", "logs"),

@@ -1,4 +1,5 @@
 #pragma once
+#include "Platform.hpp"
 #include <fstream>
 #include <atomic>
 #include <mutex>
@@ -6,12 +7,6 @@
 #include <algorithm>
 #include <cctype>
 #include <iostream>
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
 #include <ctime>
 #include <iomanip>
 #include <sstream>
@@ -64,6 +59,7 @@ namespace Core {
             return false;
         }
 
+#ifdef _WIN32
         // ========== 跨进程互斥（用于多进程注入场景下的日志一致性） ==========
         // 设计意图：序列化“检查大小→必要时截断→写入”这一段，避免多进程互相截断或写入交错。
         static HANDLE GetCrossProcessLogMutex() {
@@ -76,31 +72,9 @@ namespace Core {
             return s_mutex;
         }
 
-        // ========== 日志目录相关函数 ==========
-        
         // 获取 DLL 所在目录（用于定位日志目录）
         static std::string GetDllDirectory() {
-            char modulePath[MAX_PATH] = {0};
-            HMODULE hModule = NULL;
-            // 通过函数地址获取当前 DLL 的模块句柄
-            if (!GetModuleHandleExA(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                reinterpret_cast<LPCSTR>(&GetDllDirectory),
-                &hModule)) {
-                return "";
-            }
-            DWORD len = GetModuleFileNameA(hModule, modulePath, MAX_PATH);
-            if (len == 0 || len >= MAX_PATH) {
-                return "";
-            }
-            // 截取路径，去掉文件名部分
-            for (int i = static_cast<int>(len) - 1; i >= 0; --i) {
-                if (modulePath[i] == '\\' || modulePath[i] == '/') {
-                    modulePath[i] = '\0';
-                    break;
-                }
-            }
-            return std::string(modulePath);
+            return Platform::GetCurrentModuleDir();
         }
 
         // 确保目录存在，不存在则创建
@@ -155,13 +129,78 @@ namespace Core {
             }
             return s_logDir;
         }
+#else
+        static bool EnsureDirectoryRecursive(const std::string& dirPath) {
+            if (dirPath.empty()) return false;
+            struct stat st{};
+            if (::stat(dirPath.c_str(), &st) == 0) {
+                return S_ISDIR(st.st_mode);
+            }
+            const std::string parent = Platform::DirNameOf(dirPath);
+            if (!parent.empty() && parent != dirPath) {
+                if (!EnsureDirectoryRecursive(parent)) return false;
+            }
+            if (::mkdir(dirPath.c_str(), 0755) == 0) return true;
+            if (errno == EEXIST) {
+                return ::stat(dirPath.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+            }
+            return false;
+        }
+
+        static bool IsDirWritable(const std::string& dirPath) {
+            return !dirPath.empty() && ::access(dirPath.c_str(), W_OK | X_OK) == 0;
+        }
+
+        static bool TryUseLogDir(const std::string& candidate, std::string* out) {
+            if (candidate.empty()) return false;
+            if (!EnsureDirectoryRecursive(candidate)) return false;
+            if (!IsDirWritable(candidate)) return false;
+            *out = candidate;
+            return true;
+        }
+
+        static std::string GetLogDirectory() {
+            static std::string s_logDir;
+            static std::once_flag s_once;
+            std::call_once(s_once, []() {
+                if (const char* envDir = std::getenv("ANTIGRAVITY_PROXY_LOG_DIR")) {
+                    if (TryUseLogDir(envDir, &s_logDir)) return;
+                }
+                const std::string modDir = Platform::GetCurrentModuleDir();
+                if (!modDir.empty() && modDir.find(".app/Contents/") == std::string::npos) {
+                    if (TryUseLogDir(modDir + "/logs", &s_logDir)) return;
+                }
+                if (const char* home = std::getenv("HOME")) {
+                    if (TryUseLogDir(std::string(home) + "/.antigravity-proxy/logs", &s_logDir)) return;
+                    if (TryUseLogDir(std::string(home) + "/Library/Logs/antigravity-proxy", &s_logDir)) return;
+                }
+                TryUseLogDir("/tmp/antigravity-proxy-logs", &s_logDir);
+            });
+            return s_logDir;
+        }
+
+        static int GetCrossProcessLogLockFd() {
+            static int s_fd = -1;
+            static std::once_flag s_once;
+            std::call_once(s_once, []() {
+                const std::string dir = GetLogDirectory();
+                const std::string lockPath = dir.empty() ? ".proxy-log.lock" : (dir + "/.proxy-log.lock");
+                s_fd = ::open(lockPath.c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+            });
+            return s_fd;
+        }
+#endif
 
         // ========== 原有辅助函数 ==========
-        
+
         static std::string GetTimestamp() {
             auto now = std::time(nullptr);
-            struct tm tm;
+            struct tm tm{};
+#ifdef _WIN32
             localtime_s(&tm, &now);
+#else
+            localtime_r(&now, &tm);
+#endif
             std::ostringstream oss;
             oss << std::put_time(&tm, "%Y-%m-%d %H:%M:%S");
             return oss.str();
@@ -169,51 +208,69 @@ namespace Core {
 
         static std::string GetPidTidPrefix() {
             // 在多进程/多线程混写同一个日志文件时，PID/TID 有助于定位来源
+#ifdef _WIN32
             DWORD pid = GetCurrentProcessId();
             DWORD tid = GetCurrentThreadId();
             return "[PID:" + std::to_string(pid) + "][TID:" + std::to_string(tid) + "]";
+#else
+            const long pid = static_cast<long>(::getpid());
+            uint64_t tid = 0;
+#ifdef __APPLE__
+            ::pthread_threadid_np(nullptr, &tid);
+#else
+            tid = static_cast<uint64_t>(::pthread_self());
+#endif
+            return "[PID:" + std::to_string(pid) + "][TID:" + std::to_string(static_cast<unsigned long long>(tid)) + "]";
+#endif
         }
 
         // 获取今日日志文件完整路径（如：C:\xxx\logs\proxy-20260111.log）
         static std::string GetTodayLogName() {
             auto now = std::time(nullptr);
-            struct tm tm;
+            struct tm tm{};
+#ifdef _WIN32
             localtime_s(&tm, &now);
+#else
+            localtime_r(&now, &tm);
+#endif
             std::ostringstream oss;
-            // 优先使用 DLL 目录下的 logs 子目录
+            // 优先使用日志目录
             std::string logDir = GetLogDirectory();
             if (!logDir.empty()) {
+#ifdef _WIN32
                 oss << logDir << "\\";
+#else
+                oss << logDir << "/";
+#endif
             }
             oss << "proxy-" << std::put_time(&tm, "%Y%m%d") << ".log";
             return oss.str();
         }
 
-        static bool IsLogOverLimit(const std::string& path, ULONGLONG maxBytes) {
-            WIN32_FILE_ATTRIBUTE_DATA data{};
-            if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) {
-                return false;
-            }
-            ULONGLONG size = (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-            return size >= maxBytes;
-        }
-
-        static ULONGLONG GetFileSizeBytes(const std::string& path) {
+        static uint64_t GetFileSizeBytes(const std::string& path) {
+#ifdef _WIN32
             WIN32_FILE_ATTRIBUTE_DATA data{};
             if (!GetFileAttributesExA(path.c_str(), GetFileExInfoStandard, &data)) {
                 return 0;
             }
-            return (static_cast<ULONGLONG>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+            return (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+#else
+            struct stat st{};
+            if (::stat(path.c_str(), &st) != 0 || st.st_size < 0) {
+                return 0;
+            }
+            return static_cast<uint64_t>(st.st_size);
+#endif
         }
 
         // 清理旧日志文件，只保留当天的日志
         static void CleanupOldLogs(const std::string& todayLog) {
             std::string logDir = GetLogDirectory();
-            // 构建搜索模式（支持有/无日志目录两种情况）
-            std::string searchPattern = logDir.empty() 
-                ? "proxy-*.log" 
+#ifdef _WIN32
+            std::string searchPattern = logDir.empty()
+                ? "proxy-*.log"
                 : (logDir + "\\proxy-*.log");
-            
+
             WIN32_FIND_DATAA findData{};
             HANDLE hFind = FindFirstFileA(searchPattern.c_str(), &findData);
             if (hFind != INVALID_HANDLE_VALUE) {
@@ -221,34 +278,54 @@ namespace Core {
                     if (findData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                         continue;
                     }
-                    // 构建找到文件的完整路径
-                    std::string fullPath = logDir.empty() 
-                        ? std::string(findData.cFileName) 
+                    std::string fullPath = logDir.empty()
+                        ? std::string(findData.cFileName)
                         : (logDir + "\\" + findData.cFileName);
-                    
-                    // 保留今天的日志，删除其他日期的
+
                     if (todayLog != fullPath) {
                         DeleteFileA(fullPath.c_str());
                     }
                 } while (FindNextFileA(hFind, &findData));
                 FindClose(hFind);
             }
-            // 清理旧版日志文件（无日期后缀的遗留文件）
             std::string oldLog = logDir.empty() ? "proxy.log" : (logDir + "\\proxy.log");
             std::string oldLog1 = logDir.empty() ? "proxy.log.1" : (logDir + "\\proxy.log.1");
             if (todayLog != oldLog) {
                 DeleteFileA(oldLog.c_str());
             }
             DeleteFileA(oldLog1.c_str());
+#else
+            const std::string scanDir = logDir.empty() ? "." : logDir;
+            DIR* dir = ::opendir(scanDir.c_str());
+            if (dir) {
+                struct dirent* ent = nullptr;
+                while ((ent = ::readdir(dir)) != nullptr) {
+                    const std::string name = ent->d_name;
+                    if (name.size() > 10 &&
+                        name.compare(0, 6, "proxy-") == 0 &&
+                        name.compare(name.size() - 4, 4, ".log") == 0) {
+                        const std::string fullPath = logDir.empty() ? name : (logDir + "/" + name);
+                        if (fullPath != todayLog) {
+                            ::unlink(fullPath.c_str());
+                        }
+                    }
+                }
+                ::closedir(dir);
+            }
+            const std::string oldLog = logDir.empty() ? "proxy.log" : (logDir + "/proxy.log");
+            const std::string oldLog1 = logDir.empty() ? "proxy.log.1" : (logDir + "/proxy.log.1");
+            if (todayLog != oldLog) ::unlink(oldLog.c_str());
+            ::unlink(oldLog1.c_str());
+#endif
         }
 
         static void WriteToFile(const std::string& message) {
             // 按日期写日志并清理旧文件，避免历史日志堆积
             static std::string s_todayLog;
             // 需求：单文件 10MB 达到即覆盖写入（不轮转、不备份）
-            static const ULONGLONG kMaxLogBytes = 10ull * 1024 * 1024; // 10MB
+            static const uint64_t kMaxLogBytes = 10ull * 1024 * 1024; // 10MB
 
-            // 多进程注入场景：使用跨进程互斥量保证“检查+截断+写入”的原子性
+#ifdef _WIN32
             HANDLE hMutex = GetCrossProcessLogMutex();
             DWORD waitRc = WAIT_FAILED;
             if (hMutex) {
@@ -256,12 +333,24 @@ namespace Core {
             }
             const bool locked = (hMutex != NULL) && (waitRc == WAIT_OBJECT_0 || waitRc == WAIT_ABANDONED);
 
-            // 如果跨进程互斥不可用，退化为进程内互斥，保证不崩溃（但多进程一致性会弱一些）
             static std::mutex s_fallbackMtx;
             std::unique_lock<std::mutex> fallbackLock;
             if (!locked) {
                 fallbackLock = std::unique_lock<std::mutex>(s_fallbackMtx);
             }
+#else
+            // 同进程内先加 mutex，再加跨进程 flock（同一进程多 fd 共享进程级 flock 状态）
+            static std::mutex s_procMtx;
+            std::lock_guard<std::mutex> procLock(s_procMtx);
+            const int lockFd = GetCrossProcessLogLockFd();
+            bool flockAcquired = false;
+            if (lockFd >= 0) {
+                while (::flock(lockFd, LOCK_EX) != 0) {
+                    if (errno != EINTR) break;
+                }
+                flockAcquired = true;
+            }
+#endif
 
             std::string todayLog = GetTodayLogName();
             if (s_todayLog != todayLog) {
@@ -269,9 +358,8 @@ namespace Core {
                 CleanupOldLogs(s_todayLog);
             }
 
-            // 判断本次写入是否会超过上限；超过则直接截断覆盖写入
-            const ULONGLONG currentSize = GetFileSizeBytes(s_todayLog);
-            const ULONGLONG appendBytes = static_cast<ULONGLONG>(message.size() + 1); // + '\n'
+            const uint64_t currentSize = GetFileSizeBytes(s_todayLog);
+            const uint64_t appendBytes = static_cast<uint64_t>(message.size() + 1); // + '\n'
             const bool needTruncate = (currentSize > 0 && (currentSize + appendBytes) > kMaxLogBytes);
 
             std::ofstream logFile;
@@ -284,13 +372,19 @@ namespace Core {
                 logFile << message << "\n";
             }
 
+#ifdef _WIN32
             if (locked) {
                 ReleaseMutex(hMutex);
             }
+#else
+            if (flockAcquired) {
+                ::flock(lockFd, LOCK_UN);
+            }
+#endif
         }
 
         static void TryWriteAtProcessDetach(const std::string& message) {
-            // DllMain 的进程终止分支不能等待其他进程或本进程线程持有的日志锁。
+#ifdef _WIN32
             HANDLE hMutex = GetCrossProcessLogMutex();
             const DWORD waitRc = hMutex ? WaitForSingleObject(hMutex, 0) : WAIT_FAILED;
             const bool locked = hMutex != NULL &&
@@ -329,6 +423,23 @@ namespace Core {
             if (!written) {
                 OutputDebugStringA((message + "\n").c_str());
             }
+#else
+            const int lockFd = GetCrossProcessLogLockFd();
+            bool locked = false;
+            if (lockFd >= 0) {
+                locked = (::flock(lockFd, LOCK_EX | LOCK_NB) == 0);
+            }
+            if (!locked) return;
+            const std::string path = GetTodayLogName();
+            const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+            if (fd >= 0) {
+                const std::string line = message + "\n";
+                ssize_t unused = ::write(fd, line.data(), line.size());
+                (void)unused;
+                ::close(fd);
+            }
+            ::flock(lockFd, LOCK_UN);
+#endif
         }
 
     public:

@@ -1,6 +1,5 @@
 #pragma once
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "../core/Platform.hpp"
 #include <chrono>
 #include <limits>
 #include <string>

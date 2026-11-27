@@ -10,8 +10,8 @@ const crypto = require("crypto");
 const { execFileSync, spawn } = require("child_process");
 const { PatchGuard } = require("../lib/patchGuard.js");
 const { ConfigStore } = require("../lib/configStore.js");
-const { isDllLoadedInThisProcess } = require("../lib/installInfo.js");
-const { buildRelauncherScript, buildLauncherScript, runLauncher, sanitizeEnv, ARGS_ENV } = require("../lib/restart.js");
+const { resolveInstallInfo, isDllLoadedInThisProcess } = require("../lib/installInfo.js");
+const { buildRelauncherScript, buildLauncherScript, runLauncher, buildMacRelaunchScript, resolveMacOpenTarget, sanitizeEnv, ARGS_ENV } = require("../lib/restart.js");
 
 const sha = (p) => crypto.createHash("sha256").update(fs.readFileSync(p)).digest("hex");
 
@@ -153,4 +153,32 @@ test("重启器外层：抓取主进程参数（剔除 --open-url）并经环境
   } finally {
     fakeMain.kill();
   }
+});
+
+test("macOS 安装信息解析与重启脚本生成", () => {
+  const info = resolveInstallInfo("/Applications/Antigravity.app/Contents/Resources/app", {
+    platform: "darwin",
+    homeDir: "/Users/alice",
+    execPath: "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper (Plugin).app/Contents/MacOS/Antigravity Helper (Plugin)",
+  });
+  assert.equal(info.supported, true);
+  assert.equal(info.installDir, "/Users/alice/.antigravity-proxy");
+  assert.equal(info.appBundle, "/Applications/Antigravity.app");
+  assert.equal(info.dllPath, "/Users/alice/.antigravity-proxy/libantigravity_proxy.dylib");
+  assert.equal(info.configPath, "/Users/alice/.antigravity-proxy/config.json");
+  assert.equal(info.logsDir, "/Users/alice/.antigravity-proxy/logs");
+
+  assert.equal(resolveMacOpenTarget("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity"), "/Applications/Antigravity IDE.app");
+  const script = buildMacRelaunchScript(4321, "/Applications/Antigravity.app");
+  assert.match(script, /MAIN_PID=4321/);
+  assert.match(script, /open -n -a '\/Applications\/Antigravity\.app'/);
+});
+
+test("macOS dylib 加载检测：命中当前进程动态库且不改变全局 excludeNetwork", { skip: process.platform !== "darwin" }, () => {
+  const before = process.report.excludeNetwork;
+  const loaded = process.report.getReport().sharedObjects.find((p) => typeof p === "string" && p.endsWith(".dylib"));
+  assert.ok(loaded, "应至少有一个已加载的 .dylib");
+  assert.equal(isDllLoadedInThisProcess(loaded), true);
+  assert.equal(isDllLoadedInThisProcess(path.join(os.tmpdir(), "agp-not-loaded", "libantigravity_proxy.dylib")), false);
+  assert.equal(process.report.excludeNetwork, before);
 });

@@ -4,7 +4,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const net = require("net");
-const { scanLocalProxies, parseProxyUrl, parseWindowsProxyServer } = require("../lib/proxyScan.js");
+const { scanLocalProxies, parseProxyUrl, parseWindowsProxyServer, parseScutilProxy } = require("../lib/proxyScan.js");
 
 /** 启动伪代理，返回端口与关闭函数 */
 function startFake(handler) {
@@ -102,4 +102,24 @@ test("扫描：全部不可用时返回空列表（不抛错）", async () => {
   const r = await scanLocalProxies({ ports: [closed], systemProxy: null, env: {}, current: null });
   assert.deepEqual(r.candidates, []);
   assert.equal(r.scanned, 1);
+});
+
+test("macOS scutil --proxy 输出解析", () => {
+  const sample = `
+<dictionary> {
+  HTTPEnable : 1
+  HTTPPort : 7890
+  HTTPProxy : 127.0.0.1
+  HTTPSEnable : 0
+  HTTPSPort : 7890
+  HTTPSProxy : 127.0.0.1
+  SOCKSEnable : 1
+  SOCKSPort : 7891
+  SOCKSProxy : 127.0.0.1
+}`;
+  assert.deepEqual(parseScutilProxy(sample), [
+    { host: "127.0.0.1", port: 7891, hint: "socks5" },
+    { host: "127.0.0.1", port: 7890, hint: "http" },
+  ]);
+  assert.deepEqual(parseScutilProxy(""), []);
 });

@@ -1,6 +1,5 @@
 #pragma once
-#include <winsock2.h>
-#include <ws2tcpip.h>
+#include "../core/Platform.hpp"
 #include <cstdint>
 #include <chrono>
 #include <limits>
@@ -34,13 +33,22 @@ inline int RemainingTimeoutMs(const std::chrono::steady_clock::time_point& deadl
     return static_cast<int>(remainMs);
 }
 
-// 使用 select 等待可读/可写，避免非阻塞套接字直接失败
+inline bool IsWouldBlockOrInProgress(int err) {
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAEINPROGRESS;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK || err == EINPROGRESS;
+#endif
+}
+
+// 等待可读/可写，避免非阻塞套接字直接失败
 inline bool WaitReadable(SOCKET sock, int timeoutMs) {
     if (sock == INVALID_SOCKET) {
         WSASetLastError(WSAEINVAL);
         return false;
     }
     timeoutMs = NormalizeTimeoutMs(timeoutMs);
+#ifdef _WIN32
     fd_set readSet;
     FD_ZERO(&readSet);
     FD_SET(sock, &readSet);
@@ -51,15 +59,34 @@ inline bool WaitReadable(SOCKET sock, int timeoutMs) {
     if (rc > 0) return true;
     if (rc == 0) WSASetLastError(WSAETIMEDOUT);
     return false;
+#else
+    const auto deadline = BuildDeadline(timeoutMs);
+    for (;;) {
+        const int remain = RemainingTimeoutMs(deadline);
+        if (remain <= 0) return false;
+        pollfd pfd{};
+        pfd.fd = sock;
+        pfd.events = POLLIN;
+        int rc = ::poll(&pfd, 1, remain);
+        if (rc > 0) return true;
+        if (rc == 0) {
+            WSASetLastError(WSAETIMEDOUT);
+            return false;
+        }
+        if (errno == EINTR) continue;
+        return false;
+    }
+#endif
 }
 
-// 使用 select 等待可写，避免非阻塞套接字直接失败
+// 等待可写，避免非阻塞套接字直接失败
 inline bool WaitWritable(SOCKET sock, int timeoutMs) {
     if (sock == INVALID_SOCKET) {
         WSASetLastError(WSAEINVAL);
         return false;
     }
     timeoutMs = NormalizeTimeoutMs(timeoutMs);
+#ifdef _WIN32
     fd_set writeSet;
     FD_ZERO(&writeSet);
     FD_SET(sock, &writeSet);
@@ -70,13 +97,35 @@ inline bool WaitWritable(SOCKET sock, int timeoutMs) {
     if (rc > 0) return true;
     if (rc == 0) WSASetLastError(WSAETIMEDOUT);
     return false;
+#else
+    const auto deadline = BuildDeadline(timeoutMs);
+    for (;;) {
+        const int remain = RemainingTimeoutMs(deadline);
+        if (remain <= 0) return false;
+        pollfd pfd{};
+        pfd.fd = sock;
+        pfd.events = POLLOUT;
+        int rc = ::poll(&pfd, 1, remain);
+        if (rc > 0) return true;
+        if (rc == 0) {
+            WSASetLastError(WSAETIMEDOUT);
+            return false;
+        }
+        if (errno == EINTR) continue;
+        return false;
+    }
+#endif
 }
 
 // 等待连接完成并检查 SO_ERROR，适配非阻塞 connect
 inline bool WaitConnect(SOCKET sock, int timeoutMs) {
     if (!WaitWritable(sock, timeoutMs)) return false;
     int soError = 0;
+#ifdef _WIN32
     int optLen = sizeof(soError);
+#else
+    socklen_t optLen = sizeof(soError);
+#endif
     if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char*)&soError, &optLen) != 0) {
         return false;
     }
@@ -89,10 +138,15 @@ inline bool WaitConnect(SOCKET sock, int timeoutMs) {
 
 // 确保完整发送，兼容非阻塞套接字
 inline bool SendAll(SOCKET sock, const char* data, int len, int timeoutMs) {
+    Platform::DisableSigPipe(sock);
     const auto deadline = BuildDeadline(timeoutMs);
     int totalSent = 0;
     while (totalSent < len) {
+#ifdef _WIN32
         int sent = send(sock, data + totalSent, len - totalSent, 0);
+#else
+        int sent = static_cast<int>(::send(sock, data + totalSent, static_cast<size_t>(len - totalSent), 0));
+#endif
         if (sent > 0) {
             totalSent += sent;
             continue;
@@ -102,7 +156,10 @@ inline bool SendAll(SOCKET sock, const char* data, int len, int timeoutMs) {
             return false;
         }
         int err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (IsWouldBlockOrInProgress(err)) {
             const int waitMs = RemainingTimeoutMs(deadline);
             if (waitMs <= 0) return false;
             if (!WaitWritable(sock, waitMs)) return false;
@@ -118,7 +175,11 @@ inline bool RecvExact(SOCKET sock, uint8_t* buf, int len, int timeoutMs) {
     const auto deadline = BuildDeadline(timeoutMs);
     int totalRead = 0;
     while (totalRead < len) {
+#ifdef _WIN32
         int read = recv(sock, (char*)buf + totalRead, len - totalRead, 0);
+#else
+        int read = static_cast<int>(::recv(sock, (char*)buf + totalRead, static_cast<size_t>(len - totalRead), 0));
+#endif
         if (read > 0) {
             totalRead += read;
             continue;
@@ -128,7 +189,10 @@ inline bool RecvExact(SOCKET sock, uint8_t* buf, int len, int timeoutMs) {
             return false;
         }
         int err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (IsWouldBlockOrInProgress(err)) {
             const int waitMs = RemainingTimeoutMs(deadline);
             if (waitMs <= 0) return false;
             if (!WaitReadable(sock, waitMs)) return false;
@@ -151,7 +215,11 @@ inline bool RecvUntil(SOCKET sock, std::string* out, const std::string& delimite
     out->reserve((size_t)maxBytes);
     while ((int)out->size() < maxBytes) {
         char ch = '\0';
+#ifdef _WIN32
         int read = recv(sock, &ch, 1, 0);
+#else
+        int read = static_cast<int>(::recv(sock, &ch, 1, 0));
+#endif
         if (read > 0) {
             out->push_back(ch);
             if (out->size() >= delimiter.size() &&
@@ -165,7 +233,10 @@ inline bool RecvUntil(SOCKET sock, std::string* out, const std::string& delimite
             return false;
         }
         int err = WSAGetLastError();
-        if (err == WSAEWOULDBLOCK || err == WSAEINPROGRESS) {
+#ifndef _WIN32
+        if (err == EINTR) continue;
+#endif
+        if (IsWouldBlockOrInProgress(err)) {
             const int waitMs = RemainingTimeoutMs(deadline);
             if (waitMs <= 0) return false;
             if (!WaitReadable(sock, waitMs)) return false;

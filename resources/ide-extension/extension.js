@@ -17,6 +17,8 @@
 
 const vscode = require("vscode");
 const fs = require("fs");
+const os = require("os");
+const path = require("path");
 const Core = require("./lib/core");
 const I18n = require("./media/i18n");
 const { resolveInstallInfo } = require("./lib/installInfo");
@@ -122,7 +124,7 @@ function activate(context) {
       proxy,
       reach: proxy && proxy.port > 0 ? lastReach : null,
       pendingRestart: isPendingRestart(),
-      missingTargets: read.status === "ok" ? findMissingTargets(read.raw) : [],
+      missingTargets: read.status === "ok" ? findMissingTargets(read.raw, process.platform) : [],
       egress: ipInfo.state,
       gemini: geminiState,
       update: updater.getState(),
@@ -147,7 +149,7 @@ function activate(context) {
   const fixTargets = async () => {
     const read = store.read();
     if (read.status !== "ok") return;
-    const missing = findMissingTargets(read.raw);
+    const missing = findMissingTargets(read.raw, process.platform);
     if (missing.length === 0) return;
     const r = store.write(withTargetsAdded(read.raw, missing));
     if (!r.ok) {
@@ -235,7 +237,8 @@ function activate(context) {
     geminiState = { ...geminiState, checking: true };
     await refresh(false);
     try {
-      const result = await checkGemini({ proxy: getProxy(), t: tr, appDataDir: process.env.APPDATA });
+      const appDataDir = process.env.APPDATA || (process.platform === "darwin" ? path.join(os.homedir(), "Library", "Application Support") : undefined);
+      const result = await checkGemini({ proxy: getProxy(), t: tr, appDataDir });
       geminiState = { checking: false, result, error: "" };
       // 同时记录 Antigravity 会话层结论与来源（agy 登录日志 / IDE 日志），便于区分"匿名 API 放行"与"账号被拒"
       const anti = result.antigravity || {};
